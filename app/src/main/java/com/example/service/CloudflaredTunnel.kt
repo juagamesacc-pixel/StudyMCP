@@ -71,13 +71,12 @@ class CloudflaredTunnel(private val context: Context) {
                     .directory(cloudflaredHome)
                     .redirectErrorStream(true)
 
-                // Critical Android runtime env vars for Go-based cloudflared-linux-arm64 binary
+                // Android runtime env vars for NDK-built cloudflared (uses native Bionic DNS)
                 pb.environment().apply {
                     put("HOME", cloudflaredHome.absolutePath)
                     put("XDG_CONFIG_HOME", cloudflaredHome.absolutePath)
                     put("TMPDIR", tmpDir.absolutePath)
                     put("SSL_CERT_DIR", "/system/etc/security/cacerts")
-                    put("GODEBUG", "netdns=go")
                 }
 
                 process = pb.start()
@@ -92,16 +91,16 @@ class CloudflaredTunnel(private val context: Context) {
                     lastLines.addLast(text)
 
                     val match = TRY_CLOUDFLARE_REGEX.find(text)
-                    if (match != null) {
-                        val url = match.value
+                    val matchedUrl = match?.value
+                    if (matchedUrl != null && !matchedUrl.equals("https://api.trycloudflare.com", ignoreCase = true)) {
                         ServerStateHolder.update {
                             it.copy(
                                 tunnelState = TunnelState.ONLINE,
-                                tunnelUrl = url,
+                                tunnelUrl = matchedUrl,
                                 tunnelMessage = "HTTP/2 tunnel online",
                             )
                         }
-                        ServerStateHolder.log(LogLevel.SUCCESS, "TUNNEL", "Public URL ready: $url/mcp")
+                        ServerStateHolder.log(LogLevel.SUCCESS, "TUNNEL", "Public URL ready: $matchedUrl/mcp")
                     } else if (text.contains("ERR", ignoreCase = true) ||
                         text.contains("error", ignoreCase = true) ||
                         text.contains("failed", ignoreCase = true)
