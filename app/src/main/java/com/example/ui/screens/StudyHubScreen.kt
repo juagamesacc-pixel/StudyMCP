@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.R
 import com.example.core.LogLevel
 import com.example.core.ServerStateHolder
 import com.example.core.WorkspaceManager
@@ -44,8 +45,21 @@ private fun loadBundledWebAppHtml(context: Context): String {
     val html = context.assets.open("webapp/index.html").bufferedReader(Charsets.UTF_8).use { it.readText() }
     val css = context.assets.open("webapp/styles.css").bufferedReader(Charsets.UTF_8).use { it.readText() }
     val js = context.assets.open("webapp/app.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
+    val fontFaceCss = runCatching {
+        val bytes = context.resources.openRawResource(R.font.inter).use { it.readBytes() }
+        val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        """
+        @font-face {
+          font-family: 'Inter';
+          src: url('data:font/ttf;base64,$b64') format('truetype');
+          font-weight: 100 900;
+          font-style: normal;
+          font-display: swap;
+        }
+        """.trimIndent()
+    }.getOrDefault("")
     return html
-        .replace("""<link rel="stylesheet" href="styles.css" />""", "<style>\n$css\n</style>")
+        .replace("""<link rel="stylesheet" href="styles.css" />""", "<style>\n$fontFaceCss\n$css\n</style>")
         .replace("""<script src="app.js"></script>""", "<script>\n$js\n</script>")
 }
 

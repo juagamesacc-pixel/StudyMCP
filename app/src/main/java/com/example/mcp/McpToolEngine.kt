@@ -169,6 +169,71 @@ class McpToolEngine(
                     required = listOf("mindmap_file", "node_text", "target_file"),
                 ),
             )
+            .put(
+                toolDef(
+                    name = "create_mcq_question",
+                    description = "Append a single MCQ question in StudyMCP Quiz Studio format (supports optional multi-step progressive hints and optional explanation).",
+                    properties = JSONObject()
+                        .put("file", propString("Relative path to the quiz .md file (created automatically if missing)."))
+                        .put("question", propString("Question prompt (supports Markdown and LaTeX math)."))
+                        .put("options", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")).put("description", "List of 2 to 6 answer options."))
+                        .put("answer", propString("Correct option letter (A-F), 0-based index, or exact option text."))
+                        .put("hints", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")).put("description", "Optional ordered multi-step hints revealed one per click."))
+                        .put("explanation", propString("Optional explanation shown after answering."))
+                        .put("title", propString("Optional quiz title used only if creating a new file.")),
+                    required = listOf("file", "question", "options", "answer"),
+                ),
+            )
+            .put(
+                toolDef(
+                    name = "create_mcq_set",
+                    description = "Create or append a set/batch of MCQ questions in StudyMCP Quiz Studio format with optional multi-step hints and explanations.",
+                    properties = JSONObject()
+                        .put("file", propString("Relative path to the quiz .md file."))
+                        .put("title", propString("Optional quiz heading title (used when creating or overwriting)."))
+                        .put("overwrite", propBool("Overwrite existing file instead of appending. Defaults to false."))
+                        .put(
+                            "questions",
+                            JSONObject()
+                                .put("type", "array")
+                                .put("description", "Array of MCQ objects: {question, options[], answer, hints[]?, explanation?}.")
+                                .put(
+                                    "items",
+                                    JSONObject()
+                                        .put("type", "object")
+                                        .put(
+                                            "properties",
+                                            JSONObject()
+                                                .put("question", propString("Question text."))
+                                                .put("options", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")))
+                                                .put("answer", propString("Correct option letter (A-F) or text."))
+                                                .put("hints", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")))
+                                                .put("explanation", propString("Optional explanation.")),
+                                        )
+                                        .put("required", JSONArray(listOf("question", "options", "answer"))),
+                                ),
+                        ),
+                    required = listOf("file", "questions"),
+                ),
+            )
+            .put(
+                toolDef(
+                    name = "create_mindmap",
+                    description = "Create a dedicated StudyMCP mind-map .md file from a strict structured outline or JSON node tree. Automatically self-corrects minor bracket, parenthesis, bullet, and indentation errors.",
+                    properties = JSONObject()
+                        .put("file", propString("Relative path for the mind-map .md file (e.g. Organic_MindMap.md)."))
+                        .put("title", propString("Root title of the mind map."))
+                        .put("content", propString("Optional Markdown outline using ## headings and 2-space indented '-' bullets (links like [[Note.md#Section]] supported)."))
+                        .put(
+                            "nodes",
+                            JSONObject()
+                                .put("type", "array")
+                                .put("description", "Optional structured JSON branch array: [{label, link?, children?: [...]}].")
+                                .put("items", JSONObject().put("type", "object")),
+                        ),
+                    required = listOf("file", "title"),
+                ),
+            )
 
         return jsonRpcResult(id, JSONObject().put("tools", tools))
     }
@@ -274,6 +339,86 @@ class McpToolEngine(
                     lines[idx] = "$cleaned $wikiLink"
                     workspace.writeFile(mmFile, lines.joinToString("\n"))
                     "Linked node on line ${idx + 1} of $mmFile to $wikiLink"
+                }
+
+                "create_mcq_question" -> {
+                    val file = args.getString("file").trim()
+                    val title = args.optString("title", "").trim()
+                    workspace.resolveSafe(file)
+                    val existing = runCatching { workspace.readFileRaw(file) }.getOrDefault("")
+                    val startNum = countExistingQuestions(existing) + 1
+                    val formatted = formatMcqBlock(startNum, args)
+
+                    val sb = StringBuilder()
+                    if (existing.isBlank()) {
+                        val heading = title.ifEmpty { file.substringAfterLast('/').substringBeforeLast('.').replace('_', ' ') }
+                        sb.appendLine("# $heading").appendLine()
+                    } else {
+                        sb.appendLine(existing.trimEnd()).appendLine()
+                    }
+                    sb.append(formatted)
+                    workspace.writeFile(file, sb.toString())
+                    "Added Q$startNum to $file"
+                }
+
+                "create_mcq_set" -> {
+                    val file = args.getString("file").trim()
+                    val title = args.optString("title", "").trim()
+                    val overwrite = args.optBoolean("overwrite", false)
+                    val questions = args.getJSONArray("questions")
+                    require(questions.length() > 0) { "questions array must not be empty." }
+                    workspace.resolveSafe(file)
+
+                    val existing = if (overwrite) "" else runCatching { workspace.readFileRaw(file) }.getOrDefault("")
+                    var nextNum = countExistingQuestions(existing) + 1
+
+                    val sb = StringBuilder()
+                    if (existing.isBlank()) {
+                        val heading = title.ifEmpty { file.substringAfterLast('/').substringBeforeLast('.').replace('_', ' ') }
+                        sb.appendLine("# $heading").appendLine()
+                    } else {
+                        sb.appendLine(existing.trimEnd()).appendLine()
+                    }
+
+                    for (i in 0 until questions.length()) {
+                        val item = questions.getJSONObject(i)
+                        sb.append(formatMcqBlock(nextNum++, item))
+                        if (i < questions.length() - 1) sb.appendLine()
+                    }
+                    workspace.writeFile(file, sb.toString())
+                    "Saved ${questions.length()} MCQ question(s) to $file"
+                }
+
+                "create_mindmap" -> {
+                    val file = args.getString("file").trim()
+                    val rawTitle = args.getString("title").trim()
+                    val rawContent = args.optString("content", "")
+                    val nodesArr = args.optJSONArray("nodes")
+                    require(rawTitle.isNotEmpty()) { "title must not be empty." }
+                    require(rawContent.isNotBlank() || (nodesArr != null && nodesArr.length() > 0)) {
+                        "Provide either 'content' (Markdown outline) or 'nodes' (JSON tree array)."
+                    }
+                    workspace.resolveSafe(file)
+
+                    val corrections = mutableListOf<String>()
+                    val fixedTitle = selfCorrectLineBrackets(rawTitle, corrections)
+                    val bodyBuilder = StringBuilder()
+                    bodyBuilder.appendLine("# $fixedTitle")
+                    bodyBuilder.appendLine()
+
+                    if (nodesArr != null && nodesArr.length() > 0) {
+                        appendMindMapJsonNodes(bodyBuilder, nodesArr, depth = 0, corrections = corrections)
+                    } else {
+                        val normalized = selfCorrectMindMapOutline(rawContent, corrections)
+                        bodyBuilder.append(normalized)
+                    }
+
+                    workspace.writeFile(file, bodyBuilder.toString().trimEnd() + "\n")
+                    if (corrections.isEmpty()) {
+                        "Created mind map $file cleanly."
+                    } else {
+                        "Created mind map $file with ${corrections.size} auto-correction(s): ${corrections.take(5).joinToString("; ")}"
+                    }
                 }
 
                 else -> throw IllegalArgumentException("Unknown tool: $toolName")
@@ -425,6 +570,160 @@ class McpToolEngine(
                 }
             }
         } catch (_: Exception) {
+        }
+    }
+
+    private fun countExistingQuestions(markdown: String): Int {
+        if (markdown.isBlank()) return 0
+        return Regex("""(?m)^Q\d+[.:)]""").findAll(markdown).count()
+    }
+
+    private fun resolveAnswerLetter(rawAnswer: String, options: List<String>): String {
+        val trimmed = rawAnswer.trim()
+        val singleLetter = trimmed.uppercase().removePrefix("(").removeSuffix(")")
+        if (singleLetter.length == 1 && singleLetter[0] in 'A'..'F') {
+            val idx = singleLetter[0] - 'A'
+            if (idx < options.size) return singleLetter
+        }
+        val numIdx = trimmed.toIntOrNull()
+        if (numIdx != null && numIdx in options.indices) {
+            return ('A' + numIdx).toString()
+        }
+        val matchIdx = options.indexOfFirst { it.equals(trimmed, ignoreCase = true) }
+        if (matchIdx >= 0) {
+            return ('A' + matchIdx).toString()
+        }
+        throw IllegalArgumentException("Invalid answer \"$rawAnswer\". Use option letter A-${'A' + (options.size - 1)} or matching option text.")
+    }
+
+    private fun formatMcqBlock(number: Int, obj: JSONObject): String {
+        val question = obj.getString("question").trim()
+        require(question.isNotEmpty()) { "question must not be empty." }
+        val optArr = obj.getJSONArray("options")
+        require(optArr.length() in 2..6) { "options must contain between 2 and 6 items." }
+        val options = (0 until optArr.length()).map { optArr.getString(it).trim() }
+        val answerRaw = obj.opt("answer")?.toString().orEmpty()
+        val answerLetter = resolveAnswerLetter(answerRaw, options)
+        val explanation = obj.optString("explanation", "").trim()
+        val hintsArr = obj.optJSONArray("hints")
+
+        val sb = StringBuilder()
+        sb.appendLine("Q$number. $question")
+        options.forEachIndexed { idx, opt ->
+            sb.appendLine("- ${'A' + idx}) $opt")
+        }
+        if (hintsArr != null) {
+            var hNum = 1
+            for (i in 0 until hintsArr.length()) {
+                val hint = hintsArr.optString(i, "").trim()
+                if (hint.isNotEmpty()) {
+                    sb.appendLine("Hint ${hNum++}: $hint")
+                }
+            }
+        }
+        sb.appendLine("Answer: $answerLetter")
+        if (explanation.isNotEmpty()) {
+            sb.appendLine("Explanation: $explanation")
+        }
+        return sb.toString()
+    }
+
+    private fun selfCorrectLineBrackets(line: String, corrections: MutableList<String>): String {
+        var s = line.trim()
+        // Collapse accidental triple brackets like [[[file.md]]] -> [[file.md]]
+        val collapsed = s.replace(Regex("""\[{3,}"""), "[[").replace(Regex("""\]{3,}"""), "]]")
+        if (collapsed != s) {
+            corrections += "collapsed extra brackets"
+            s = collapsed
+        }
+
+        // Balance unmatched ( ), [ ], { }
+        val pairs = listOf('(' to ')', '[' to ']', '{' to '}')
+        for ((open, close) in pairs) {
+            val openCount = s.count { it == open }
+            val closeCount = s.count { it == close }
+            if (openCount > closeCount) {
+                s += close.toString().repeat(openCount - closeCount)
+                corrections += "closed missing '$close'"
+            } else if (closeCount > openCount) {
+                var extra = closeCount - openCount
+                val sb = StringBuilder()
+                for (ch in s) {
+                    if (ch == close && extra > 0) {
+                        extra--
+                    } else {
+                        sb.append(ch)
+                    }
+                }
+                s = sb.toString()
+                corrections += "removed stray '$close'"
+            }
+        }
+        return s
+    }
+
+    private fun selfCorrectMindMapOutline(raw: String, corrections: MutableList<String>): String {
+        val out = mutableListOf<String>()
+        val lines = raw.replace("\r\n", "\n").replace("\t", "  ").split("\n")
+        for (rawLine in lines) {
+            if (rawLine.isBlank()) {
+                if (out.isNotEmpty() && out.last().isNotBlank()) out += ""
+                continue
+            }
+            val leadingSpaces = rawLine.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+            var trimmed = rawLine.trim()
+
+            // Convert alternate bullet characters (*, •, –) to '-'
+            if (trimmed.startsWith("* ") || trimmed.startsWith("• ") || trimmed.startsWith("– ")) {
+                trimmed = "- " + trimmed.substring(2).trim()
+                corrections += "normalized bullet marker"
+            }
+
+            if (trimmed.startsWith("#")) {
+                val fixed = selfCorrectLineBrackets(trimmed, corrections)
+                // Avoid duplicate H1 root headings inside outline body
+                val normalizedHeading = if (fixed.startsWith("# ")) "## " + fixed.substring(2) else fixed
+                if (normalizedHeading != fixed) corrections += "demoted nested H1 to H2"
+                out += normalizedHeading
+            } else if (trimmed.startsWith("- ")) {
+                val fixed = selfCorrectLineBrackets(trimmed, corrections)
+                val snappedIndent = (leadingSpaces / 2) * 2
+                if (snappedIndent != leadingSpaces) corrections += "snapped odd indent"
+                out += " ".repeat(snappedIndent) + fixed
+            } else {
+                val fixed = selfCorrectLineBrackets(trimmed, corrections)
+                val snappedIndent = (leadingSpaces / 2) * 2
+                out += " ".repeat(snappedIndent) + "- " + fixed
+                corrections += "prefixed plain line with '- '"
+            }
+        }
+        return out.joinToString("\n")
+    }
+
+    private fun appendMindMapJsonNodes(
+        sb: StringBuilder,
+        arr: JSONArray,
+        depth: Int,
+        corrections: MutableList<String>,
+    ) {
+        for (i in 0 until arr.length()) {
+            val node = arr.optJSONObject(i) ?: continue
+            val labelRaw = node.optString("label", node.optString("title", "")).trim()
+            if (labelRaw.isEmpty()) continue
+            val label = selfCorrectLineBrackets(labelRaw, corrections)
+            val link = node.optString("link", "").trim()
+            val suffix = if (link.isNotEmpty()) " [[$link]]" else ""
+
+            if (depth == 0) {
+                sb.appendLine("## $label$suffix")
+            } else {
+                sb.appendLine("  ".repeat((depth - 1).coerceAtMost(6)) + "- $label$suffix")
+            }
+            val children = node.optJSONArray("children")
+            if (children != null && children.length() > 0) {
+                appendMindMapJsonNodes(sb, children, depth + 1, corrections)
+            }
+            if (depth == 0) sb.appendLine()
         }
     }
 

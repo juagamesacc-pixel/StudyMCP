@@ -180,16 +180,205 @@
     }
   }
 
+  // === Offline LaTeX Math & Chemistry Renderer ===
+  const LATEX_SYMBOLS = {
+    alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ε", varepsilon: "ε",
+    zeta: "ζ", eta: "η", theta: "θ", iota: "ι", kappa: "κ", lambda: "λ",
+    mu: "μ", nu: "ν", xi: "ξ", pi: "π", rho: "ρ", sigma: "σ", tau: "τ",
+    upsilon: "υ", phi: "φ", varphi: "φ", chi: "χ", psi: "ψ", omega: "ω",
+    Gamma: "Γ", Delta: "Δ", Theta: "Θ", Lambda: "Λ", Xi: "Ξ", Pi: "Π",
+    Sigma: "Σ", Phi: "Φ", Psi: "Ψ", Omega: "Ω",
+    to: "→", rightarrow: "→", leftarrow: "←", leftrightarrow: "↔",
+    Rightarrow: "⇒", Leftarrow: "⇐", Leftrightarrow: "⇔",
+    rightleftharpoons: "⇌", longrightarrow: "⟶", mapsto: "↦",
+    uparrow: "↑", downarrow: "↓",
+    pm: "±", mp: "∓", times: "×", cdot: "·", div: "÷", ast: "∗",
+    neq: "≠", ne: "≠", leq: "≤", le: "≤", geq: "≥", ge: "≥",
+    approx: "≈", equiv: "≡", sim: "∼", propto: "∝", infty: "∞",
+    sum: "∑", prod: "∏", int: "∫", iint: "∬", oint: "∮",
+    partial: "∂", nabla: "∇", forall: "∀", exists: "∃",
+    in: "∈", notin: "∉", subset: "⊂", subseteq: "⊆", cup: "∪", cap: "∩",
+    degree: "°", circ: "∘", therefore: "∴", because: "∵",
+    dots: "…", cdots: "⋯", ldots: "…", prime: "′",
+    quad: " ", qquad: "  ",
+  };
+
+  function readBracedArg(str, startIdx) {
+    if (startIdx >= str.length) return { content: "", end: startIdx };
+    if (str[startIdx] !== "{") {
+      if (str[startIdx] === "\\") {
+        const m = str.slice(startIdx).match(/^\\[A-Za-z]+/);
+        if (m) return { content: m[0], end: startIdx + m[0].length };
+      }
+      return { content: str[startIdx], end: startIdx + 1 };
+    }
+    let depth = 0;
+    for (let i = startIdx; i < str.length; i++) {
+      if (str[i] === "{") depth++;
+      else if (str[i] === "}") {
+        depth--;
+        if (depth === 0) return { content: str.slice(startIdx + 1, i), end: i + 1 };
+      }
+    }
+    return { content: str.slice(startIdx + 1), end: str.length };
+  }
+
+  function renderChemFormula(raw) {
+    let s = escapeHtml(raw.trim());
+    s = s.replace(/->/g, " → ").replace(/<=>/g, " ⇌ ").replace(/<-/g, " ← ");
+    s = s.replace(/\^([0-9]*[+-]|[+-])/g, "<sup>$1</sup>");
+    s = s.replace(/([A-Za-z\)\]])(\d+)/g, "$1<sub>$2</sub>");
+    return `<span class="math-chem">${s}</span>`;
+  }
+
+  function renderLatexInner(tex) {
+    let i = 0;
+    let out = "";
+    const src = String(tex || "");
+
+    while (i < src.length) {
+      const ch = src[i];
+
+      if (ch === "\\") {
+        // Escaped spacing / punctuation
+        const next = src[i + 1];
+        if (next === "," || next === ";" || next === " " || next === ":") {
+          out += next === "," ? " " : " ";
+          i += 2;
+          continue;
+        }
+        if (next === "{" || next === "}" || next === "%" || next === "$") {
+          out += escapeHtml(next);
+          i += 2;
+          continue;
+        }
+        if (next === "\\") {
+          out += "<br />";
+          i += 2;
+          continue;
+        }
+
+        const cmdMatch = src.slice(i + 1).match(/^[A-Za-z]+/);
+        if (!cmdMatch) {
+          out += escapeHtml(ch);
+          i++;
+          continue;
+        }
+        const cmd = cmdMatch[0];
+        i += 1 + cmd.length;
+
+        if (cmd === "frac" || cmd === "dfrac" || cmd === "tfrac") {
+          while (src[i] === " ") i++;
+          const num = readBracedArg(src, i);
+          i = num.end;
+          while (src[i] === " ") i++;
+          const den = readBracedArg(src, i);
+          i = den.end;
+          out += `<span class="math-frac"><span class="math-num">${renderLatexInner(num.content)}</span><span class="math-den">${renderLatexInner(den.content)}</span></span>`;
+        } else if (cmd === "sqrt") {
+          while (src[i] === " ") i++;
+          let rootIdx = "";
+          if (src[i] === "[") {
+            const closeBracket = src.indexOf("]", i);
+            if (closeBracket > i) {
+              rootIdx = `<span class="math-root-idx">${renderLatexInner(src.slice(i + 1, closeBracket))}</span>`;
+              i = closeBracket + 1;
+            }
+          }
+          const arg = readBracedArg(src, i);
+          i = arg.end;
+          out += `<span class="math-sqrt">${rootIdx}<span class="math-rad-sym">√</span><span class="math-radicand">${renderLatexInner(arg.content)}</span></span>`;
+        } else if (cmd === "text" || cmd === "mathrm" || cmd === "operatorname") {
+          while (src[i] === " ") i++;
+          const arg = readBracedArg(src, i);
+          i = arg.end;
+          out += `<span class="math-text">${escapeHtml(arg.content)}</span>`;
+        } else if (cmd === "mathbf" || cmd === "textbf" || cmd === "boldsymbol") {
+          while (src[i] === " ") i++;
+          const arg = readBracedArg(src, i);
+          i = arg.end;
+          out += `<strong>${renderLatexInner(arg.content)}</strong>`;
+        } else if (cmd === "mathit" || cmd === "textit") {
+          while (src[i] === " ") i++;
+          const arg = readBracedArg(src, i);
+          i = arg.end;
+          out += `<em>${renderLatexInner(arg.content)}</em>`;
+        } else if (cmd === "ce") {
+          while (src[i] === " ") i++;
+          const arg = readBracedArg(src, i);
+          i = arg.end;
+          out += renderChemFormula(arg.content);
+        } else if (cmd === "left" || cmd === "right") {
+          continue;
+        } else if (LATEX_SYMBOLS[cmd]) {
+          out += `<span class="math-op">${LATEX_SYMBOLS[cmd]}</span>`;
+        } else {
+          out += escapeHtml(cmd);
+        }
+        continue;
+      }
+
+      if (ch === "^") {
+        const arg = readBracedArg(src, i + 1);
+        i = arg.end;
+        out += `<sup>${renderLatexInner(arg.content)}</sup>`;
+        continue;
+      }
+      if (ch === "_") {
+        const arg = readBracedArg(src, i + 1);
+        i = arg.end;
+        out += `<sub>${renderLatexInner(arg.content)}</sub>`;
+        continue;
+      }
+      if (ch === "{" || ch === "}") {
+        i++;
+        continue;
+      }
+      if (ch === "+" || ch === "=" || ch === "<" || ch === ">") {
+        out += `<span class="math-op">${escapeHtml(ch)}</span>`;
+        i++;
+        continue;
+      }
+      out += escapeHtml(ch);
+      i++;
+    }
+    return out;
+  }
+
+  function renderLatexExpr(tex, isDisplay = false) {
+    const rendered = renderLatexInner(tex.trim());
+    return isDisplay
+      ? `<div class="math-display">${rendered}</div>`
+      : `<span class="math-inline">${rendered}</span>`;
+  }
+
   function formatInline(raw) {
-    let s = escapeHtml(raw);
-    s = s.replace(/`([^`]+)`/g, (_, c) => `<code>${c}</code>`);
+    // Stash inline code & inline LaTeX before Markdown formatting
+    const placeholders = [];
+    const stash = html => {
+      const token = `\u0000P${placeholders.length}\u0000`;
+      placeholders.push(html);
+      return token;
+    };
+
+    let s = String(raw || "");
+    s = s.replace(/`([^`]+)`/g, (_, c) => stash(`<code>${escapeHtml(c)}</code>`));
+    s = s.replace(/\$\$([\s\S]+?)\$\$/g, (_, tex) => stash(renderLatexExpr(tex, false)));
+    s = s.replace(/\\\(([\s\S]+?)\\\)/g, (_, tex) => stash(renderLatexExpr(tex, false)));
+    s = s.replace(/\$([^\n$]+?)\$/g, (m, tex) => {
+      if (/^\s|\s$/.test(tex)) return m;
+      return stash(renderLatexExpr(tex, false));
+    });
+
+    s = escapeHtml(s);
     s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
     s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
     s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, url) =>
       `<a href="${safeUrl(url)}" target="_blank" rel="noopener">${label}</a>`
     );
-    return s;
+
+    return s.replace(/\u0000P(\d+)\u0000/g, (_, idx) => placeholders[Number(idx)] || "");
   }
 
   function renderMarkdown(md) {
@@ -218,6 +407,30 @@
             `<div class="code-wrap"><div class="code-bar"><span>${escapeHtml(lang || "code")}</span><button class="mini-btn copy-code-btn">Copy</button></div><pre><code>${escapeHtml(rawCode)}</code></pre></div>`
           );
         }
+        continue;
+      }
+
+      // Display LaTeX block: $$ ... $$ or \[ ... \]
+      const trimmedLine = line.trim();
+      if (trimmedLine.startsWith("$$") || trimmedLine.startsWith("\\[")) {
+        const closeDelim = trimmedLine.startsWith("$$") ? "$$" : "\\]";
+        const single = trimmedLine.length > 4 && trimmedLine.endsWith(closeDelim);
+        if (single) {
+          out.push(renderLatexExpr(trimmedLine.slice(2, -2), true));
+          i++;
+          continue;
+        }
+        const texLines = [trimmedLine.slice(2)];
+        i++;
+        while (i < lines.length && !lines[i].trim().includes(closeDelim)) {
+          texLines.push(lines[i]);
+          i++;
+        }
+        if (i < lines.length) {
+          texLines.push(lines[i].trim().replace(closeDelim, ""));
+          i++;
+        }
+        out.push(renderLatexExpr(texLines.join("\n"), true));
         continue;
       }
 
@@ -415,6 +628,7 @@
               question: String(item.question),
               options: item.options.map(String),
               answerIndex: ansIdx,
+              hints: Array.isArray(item.hints) ? item.hints.map(String).filter(Boolean) : (item.hint ? [String(item.hint)] : []),
               explanation: String(item.explanation || ""),
             });
           }
@@ -446,6 +660,7 @@
           question: qStart[1].trim(),
           options: [],
           answerIndex: -1,
+          hints: [],
           explanation: "",
         };
         continue;
@@ -456,6 +671,12 @@
       const optMatch = line.match(/^(?:[-*]\s*)?([A-F])[.)]\s+(.+)/i);
       if (optMatch) {
         current.options.push(optMatch[2].trim());
+        continue;
+      }
+
+      const hintMatch = line.match(/^(?:[-*]\s*)?(?:\*\*)?Hint(?:\s*\d+)?(?:\*\*)?\s*:\s*(.+)/i);
+      if (hintMatch) {
+        current.hints.push(hintMatch[1].trim());
         continue;
       }
 
@@ -544,11 +765,41 @@
     document.getElementById("quizScoreBadge").textContent = `Score: ${quizScore}`;
     document.getElementById("quizProgressBar").style.width = `${((quizIndex + 1) / quizQuestions.length) * 100}%`;
     document.getElementById("quizSourceTag").textContent = q.source;
-    document.getElementById("quizQuestionText").textContent = q.question;
+    document.getElementById("quizQuestionText").innerHTML = formatInline(q.question);
 
     const expBox = document.getElementById("quizExplanation");
     expBox.classList.add("hidden");
-    expBox.textContent = "";
+    expBox.innerHTML = "";
+
+    // Progressive multi-step hints: click once -> Hint 1, twice -> Hint 2, etc.
+    const hintsWrap = document.getElementById("quizHintsWrap");
+    const hintsList = document.getElementById("quizHintsList");
+    const hintBtn = document.getElementById("revealHintBtn");
+    const hints = Array.isArray(q.hints) ? q.hints : [];
+    let revealedCount = 0;
+    hintsList.innerHTML = "";
+    if (hints.length > 0) {
+      hintsWrap.classList.remove("hidden");
+      hintBtn.disabled = false;
+      hintBtn.textContent = `💡 Show Hint (0/${hints.length})`;
+      hintBtn.onclick = () => {
+        if (revealedCount >= hints.length) return;
+        const card = document.createElement("div");
+        card.className = "hint-card";
+        card.innerHTML = `<strong>Hint ${revealedCount + 1}:</strong> ${formatInline(hints[revealedCount])}`;
+        hintsList.appendChild(card);
+        revealedCount++;
+        if (revealedCount >= hints.length) {
+          hintBtn.textContent = `💡 All Hints Shown (${hints.length}/${hints.length})`;
+          hintBtn.disabled = true;
+        } else {
+          hintBtn.textContent = `💡 Next Hint (${revealedCount}/${hints.length})`;
+        }
+      };
+    } else {
+      hintsWrap.classList.add("hidden");
+      hintBtn.onclick = null;
+    }
 
     const nextBtn = document.getElementById("nextQuestionBtn");
     nextBtn.disabled = true;
@@ -559,7 +810,7 @@
     q.options.forEach((optText, idx) => {
       const btn = document.createElement("button");
       btn.className = "opt-btn";
-      btn.innerHTML = `<span class="opt-letter">${String.fromCharCode(65 + idx)}</span><span>${escapeHtml(optText)}</span>`;
+      btn.innerHTML = `<span class="opt-letter">${String.fromCharCode(65 + idx)}</span><span>${formatInline(optText)}</span>`;
       btn.onclick = () => selectAnswer(idx);
       stack.appendChild(btn);
     });
@@ -584,7 +835,7 @@
     document.getElementById("quizScoreBadge").textContent = `Score: ${quizScore}`;
     if (q.explanation) {
       const exp = document.getElementById("quizExplanation");
-      exp.textContent = q.explanation;
+      exp.innerHTML = formatInline(q.explanation);
       exp.classList.remove("hidden");
     }
     document.getElementById("nextQuestionBtn").disabled = false;
@@ -640,7 +891,14 @@
         text = text.replace(mdLink[0], "").trim();
       }
     }
-    return { label: text.replace(/[*_`]/g, "").trim() || rawLabel, link };
+    let cleanText = text.replace(/[*_`]/g, "").trim() || rawLabel;
+    // Gentle self-correction for unmatched brackets/parentheses on mind-map items
+    [["(", ")"], ["[", "]"], ["{", "}"]].forEach(([o, c]) => {
+      const oc = (cleanText.split(o).length - 1);
+      const cc = (cleanText.split(c).length - 1);
+      if (oc > cc) cleanText += c.repeat(oc - cc);
+    });
+    return { label: cleanText, link };
   }
 
   function parseLinkTarget(linkStr) {
