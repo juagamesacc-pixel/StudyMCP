@@ -187,6 +187,97 @@ class WorkspaceManager(private val context: Context) {
         return if (dir.mkdirs()) "Created directory: $relativePath" else "Failed to create directory: $relativePath"
     }
 
+    fun countDirectChildren(relativePath: String): Int {
+        val dir = resolveSafe(relativePath)
+        if (!dir.exists() || !dir.isDirectory) return 0
+        return dir.listFiles()?.count { !it.name.startsWith(".") } ?: 0
+    }
+
+    fun renamePath(relativePath: String, newName: String): String {
+        val trimmed = newName.trim()
+        require(trimmed.isNotEmpty() && !trimmed.contains('/') && !trimmed.contains('\\')) {
+            "Enter a valid name without slashes."
+        }
+        val source = resolveSafe(relativePath)
+        val root = dedicatedDir.canonicalFile
+        if (source == root) throw SecurityException("Cannot rename workspace root.")
+        require(source.exists()) { "Item not found: $relativePath" }
+        val parentRel = source.parentFile?.canonicalFile?.relativeTo(root)?.path?.replace(File.separatorChar, '/').orEmpty()
+        val destRel = if (parentRel.isEmpty() || parentRel == ".") trimmed else "$parentRel/$trimmed"
+        val dest = resolveSafe(destRel)
+        require(!dest.exists()) { "\"$trimmed\" already exists in this folder." }
+        return if (source.renameTo(dest)) "Renamed to $trimmed" else "Failed to rename item."
+    }
+
+    fun copyPath(sourceRelPath: String, destDirRelPath: String): String {
+        val source = resolveSafe(sourceRelPath)
+        val destDir = resolveSafe(destDirRelPath)
+        require(source.exists()) { "Source not found." }
+        require(destDir.exists() && destDir.isDirectory) { "Destination folder not found." }
+
+        if (source.isDirectory && (destDir == source || destDir.path.startsWith(source.path + File.separator))) {
+            throw IllegalArgumentException("Cannot copy a folder into itself.")
+        }
+
+        val target = resolveUniqueTarget(destDir, source.name)
+        val copied = if (source.isDirectory) {
+            source.copyRecursively(target, overwrite = false)
+        } else {
+            source.copyTo(target, overwrite = false)
+            true
+        }
+        return if (copied) "Copied to ${target.name}" else "Copy failed."
+    }
+
+    fun movePath(sourceRelPath: String, destDirRelPath: String): String {
+        val source = resolveSafe(sourceRelPath)
+        val destDir = resolveSafe(destDirRelPath)
+        val root = dedicatedDir.canonicalFile
+        if (source == root) throw SecurityException("Cannot move workspace root.")
+        require(source.exists()) { "Source not found." }
+        require(destDir.exists() && destDir.isDirectory) { "Destination folder not found." }
+
+        if (source.isDirectory && (destDir == source || destDir.path.startsWith(source.path + File.separator))) {
+            throw IllegalArgumentException("Cannot move a folder into itself.")
+        }
+        if (source.parentFile?.canonicalFile == destDir.canonicalFile) {
+            return "Already in this folder."
+        }
+
+        val target = File(destDir, source.name)
+        require(!target.exists()) { "\"${source.name}\" already exists here." }
+        if (source.renameTo(target)) {
+            return "Moved ${source.name}"
+        }
+        // Fallback across mount boundaries
+        val copied = if (source.isDirectory) {
+            source.copyRecursively(target, overwrite = false)
+        } else {
+            source.copyTo(target, overwrite = false)
+            true
+        }
+        if (copied) {
+            if (source.isDirectory) source.deleteRecursively() else source.delete()
+            return "Moved ${source.name}"
+        }
+        return "Move failed."
+    }
+
+    private fun resolveUniqueTarget(destDir: File, originalName: String): File {
+        var candidate = File(destDir, originalName)
+        if (!candidate.exists()) return candidate
+        val dot = originalName.lastIndexOf('.')
+        val base = if (dot > 0) originalName.substring(0, dot) else originalName
+        val ext = if (dot > 0) originalName.substring(dot) else ""
+        var i = 1
+        while (candidate.exists() && i < 200) {
+            val suffix = if (i == 1) "_copy" else "_copy_$i"
+            candidate = File(destDir, "$base$suffix$ext")
+            i++
+        }
+        return candidate
+    }
+
     fun searchFiles(
         query: String,
         relativePath: String = "",

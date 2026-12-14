@@ -84,6 +84,9 @@ private fun StudyMcpApp(viewModel: MainViewModel) {
     val state by viewModel.serverState.collectAsStateWithLifecycle()
     val config by viewModel.config.collectAsStateWithLifecycle()
     val files by viewModel.files.collectAsStateWithLifecycle()
+    val currentFolder by viewModel.currentFolder.collectAsStateWithLifecycle()
+    val folderChildCounts by viewModel.folderChildCounts.collectAsStateWithLifecycle()
+    val fileClipboard by viewModel.fileClipboard.collectAsStateWithLifecycle()
     val cloudflaredBundled by viewModel.cloudflaredBundled.collectAsStateWithLifecycle()
     var activeTab by remember { mutableStateOf(AppTab.DASHBOARD) }
     var previousTab by remember { mutableStateOf(AppTab.DASHBOARD) }
@@ -187,15 +190,26 @@ private fun StudyMcpApp(viewModel: MainViewModel) {
                 )
                 AppTab.FILES -> FilesScreen(
                     workspacePath = state.workspacePath,
+                    currentFolder = currentFolder,
                     hasAllFilesAccess = state.hasAllFilesAccess,
                     files = files,
+                    folderChildCounts = folderChildCounts,
+                    clipboard = fileClipboard,
                     onRefresh = viewModel::refreshWorkspace,
+                    onNavigateFolder = viewModel::navigateToFolder,
+                    onNavigateUp = viewModel::navigateUpFolder,
                     onOpenFile = { path ->
                         previousTab = AppTab.FILES
                         selectedStudyFile = path
                         activeTab = AppTab.STUDY
                     },
                     onCreateNote = viewModel::createNewNote,
+                    onCreateFolder = viewModel::createNewFolder,
+                    onRenameItem = viewModel::renameItem,
+                    onCopyItem = { viewModel.copyToFileClipboard(it, com.example.ui.FileClipboardOp.COPY) },
+                    onCutItem = { viewModel.copyToFileClipboard(it, com.example.ui.FileClipboardOp.CUT) },
+                    onPasteHere = viewModel::pasteClipboardHere,
+                    onClearClipboard = viewModel::clearFileClipboard,
                     onDeleteFile = viewModel::deleteFile,
                 )
                 AppTab.LOGS -> LogsScreen(

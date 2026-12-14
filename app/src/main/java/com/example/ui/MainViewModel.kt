@@ -19,6 +19,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+enum class FileClipboardOp { COPY, CUT }
+
+data class FileClipboard(
+    val sourceRelativePath: String,
+    val sourceName: String,
+    val isDirectory: Boolean,
+    val operation: FileClipboardOp,
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val ctx: Context = application.applicationContext
@@ -31,8 +40,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _config = MutableStateFlow(appConfig.load())
     val config: StateFlow<ServerConfig> = _config.asStateFlow()
 
+    private val _currentFolder = MutableStateFlow("")
+    val currentFolder: StateFlow<String> = _currentFolder.asStateFlow()
+
     private val _files = MutableStateFlow<List<WorkspaceFile>>(emptyList())
     val files: StateFlow<List<WorkspaceFile>> = _files.asStateFlow()
+
+    private val _folderChildCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val folderChildCounts: StateFlow<Map<String, Int>> = _folderChildCounts.asStateFlow()
+
+    private val _fileClipboard = MutableStateFlow<FileClipboard?>(null)
+    val fileClipboard: StateFlow<FileClipboard?> = _fileClipboard.asStateFlow()
 
     private val _cloudflaredBundled = MutableStateFlow(tunnelProbe.isBinaryAvailable())
     val cloudflaredBundled: StateFlow<Boolean> = _cloudflaredBundled.asStateFlow()
@@ -54,13 +72,98 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshWorkspace() {
-        _files.value = workspaceManager.listFiles(recursive = true)
+        val folder = _currentFolder.value
+        val entries = runCatching {
+            workspaceManager.listFiles(relativePath = folder, recursive = false)
+        }.getOrElse {
+            _currentFolder.value = ""
+            workspaceManager.listFiles(relativePath = "", recursive = false)
+        }
+        _files.value = entries
+        _folderChildCounts.value = entries
+            .filter { it.isDirectory }
+            .associate { it.relativePath to workspaceManager.countDirectChildren(it.relativePath) }
         _cloudflaredBundled.value = tunnelProbe.isBinaryAvailable()
         ServerStateHolder.update {
             it.copy(
                 workspacePath = workspaceManager.displayPath(),
                 hasAllFilesAccess = workspaceManager.hasAllFilesAccess(),
             )
+        }
+    }
+
+    fun navigateToFolder(relativePath: String) {
+        _currentFolder.value = relativePath.trim().trim('/')
+        refreshWorkspace()
+    }
+
+    fun navigateUpFolder(): Boolean {
+        val current = _currentFolder.value
+        if (current.isEmpty()) return false
+        val parent = current.substringBeforeLast('/', missingDelimiterValue = "")
+        navigateToFolder(parent)
+        return true
+    }
+
+    fun copyToFileClipboard(file: WorkspaceFile, op: FileClipboardOp) {
+        _fileClipboard.value = FileClipboard(
+            sourceRelativePath = file.relativePath,
+            sourceName = file.name,
+            isDirectory = file.isDirectory,
+            operation = op,
+        )
+    }
+
+    fun clearFileClipboard() {
+        _fileClipboard.value = null
+    }
+
+    fun pasteClipboardHere() {
+        val clip = _fileClipboard.value ?: return
+        val dest = _currentFolder.value
+        try {
+            val msg = when (clip.operation) {
+                FileClipboardOp.COPY -> workspaceManager.copyPath(clip.sourceRelativePath, dest)
+                FileClipboardOp.CUT -> {
+                    val m = workspaceManager.movePath(clip.sourceRelativePath, dest)
+                    _fileClipboard.value = null
+                    m
+                }
+            }
+            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+            refreshWorkspace()
+        } catch (e: Exception) {
+            Toast.makeText(ctx, e.message ?: "Paste failed", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun renameItem(relativePath: String, newName: String): Boolean {
+        return try {
+            val msg = workspaceManager.renamePath(relativePath, newName)
+            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+            refreshWorkspace()
+            true
+        } catch (e: Exception) {
+            Toast.makeText(ctx, e.message ?: "Rename failed", Toast.LENGTH_SHORT).show()
+            false
+        }
+    }
+
+    fun createNewFolder(folderName: String): Boolean {
+        val cleaned = folderName.trim().trim('/')
+        if (cleaned.isEmpty() || cleaned.contains('/')) {
+            Toast.makeText(ctx, "Enter a valid folder name", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        val rel = if (_currentFolder.value.isEmpty()) cleaned else "${_currentFolder.value}/$cleaned"
+        return try {
+            val msg = workspaceManager.createDirectory(rel)
+            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+            refreshWorkspace()
+            true
+        } catch (e: Exception) {
+            Toast.makeText(ctx, e.message ?: "Failed to create folder", Toast.LENGTH_SHORT).show()
+            false
         }
     }
 
@@ -124,12 +227,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun createNewNote(fileName: String, content: String): Boolean {
-        val cleaned = fileName.trim().let {
+        val baseName = fileName.trim().let {
             if (it.isEmpty()) return false
             if (it.contains(".")) it else "$it.md"
         }
+        val relPath = if (_currentFolder.value.isEmpty()) baseName else "${_currentFolder.value}/$baseName"
         return try {
-            workspaceManager.writeFile(cleaned, content)
+            workspaceManager.writeFile(relPath, content)
             refreshWorkspace()
             true
         } catch (e: Exception) {
@@ -141,6 +245,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteFile(relativePath: String) {
         runCatching {
             workspaceManager.deletePath(relativePath)
+            if (_fileClipboard.value?.sourceRelativePath == relativePath) {
+                _fileClipboard.value = null
+            }
             refreshWorkspace()
         }
     }
