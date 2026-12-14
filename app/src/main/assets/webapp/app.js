@@ -998,18 +998,22 @@
     }
     collect(laid);
 
-    // Phase 1: create DOM pills first so we can measure their REAL pixel widths/heights
+    // Phase 1: create DOM nodes — short text uses compact pill, long text wraps cleanly in a card (zero truncation)
     flatNodes.forEach(n => {
+      const fullText = String(n.data.label || "");
+      const isLong = fullText.length > 26;
       const el = document.createElement("div");
-      el.className = "mm-node" + (n.depth === 0 ? " root" : "");
+      el.className = "mm-node" + (n.depth === 0 ? " root" : "") + (isLong ? " multiline" : "");
       el.style.left = "0px";
       el.style.top = "0px";
-      el.style.maxWidth = n.depth === 0 ? "190px" : "210px";
+      if (isLong) {
+        el.style.width = n.depth === 0 ? "210px" : "235px";
+      }
       if (n.depth > 0) el.style.borderColor = n.color;
 
       const labelSpan = document.createElement("span");
-      const maxLen = n.depth === 0 ? 28 : 26;
-      labelSpan.textContent = n.data.label.length > maxLen ? n.data.label.slice(0, maxLen - 1) + "…" : n.data.label;
+      labelSpan.className = "mm-label";
+      labelSpan.textContent = fullText;
       el.appendChild(labelSpan);
 
       if (n.data.link) {
@@ -1069,7 +1073,6 @@
       el.addEventListener("pointercancel", cancelPress);
       el.addEventListener("pointerleave", cancelPress);
 
-      // Right-click / native long-press fallback
       el.addEventListener("contextmenu", ev => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -1096,12 +1099,25 @@
       n.el = el;
     });
 
-    // Phase 2: measure real pill sizes, assign non-overlapping X & Y coordinates
+    // Phase 2: measure real pill/card dimensions and compute height-aware non-overlapping layout
     flatNodes.forEach(n => {
       n.w = Math.ceil(n.el.offsetWidth || 120);
       n.h = Math.ceil(n.el.offsetHeight || 32);
     });
-    assignXByMeasuredWidth(laid, 0, 54);
+
+    function recomputeSubtreeHeights(nodeObj) {
+      const ownSlot = nodeObj.h + 16;
+      if (!nodeObj.children.length) {
+        nodeObj.subtreeH = Math.max(44, ownSlot);
+        return nodeObj.subtreeH;
+      }
+      const childrenSum = nodeObj.children.reduce((acc, c) => acc + recomputeSubtreeHeights(c), 0);
+      nodeObj.subtreeH = Math.max(ownSlot, childrenSum);
+      return nodeObj.subtreeH;
+    }
+
+    recomputeSubtreeHeights(laid);
+    assignXByMeasuredWidth(laid, 0, 48);
     assignY(laid, 0);
 
     flatNodes.forEach(n => {
