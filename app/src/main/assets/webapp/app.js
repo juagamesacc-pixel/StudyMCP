@@ -114,6 +114,14 @@
   });
 
   document.getElementById("refreshBtn").onclick = refreshFiles;
+  const backBtn = document.getElementById("backBtn");
+  if (backBtn) {
+    backBtn.onclick = () => {
+      if (bridge && typeof bridge.exitStudyHub === "function") {
+        bridge.exitStudyHub();
+      }
+    };
+  }
 
   // === Themes & Font Controls ===
   document.querySelectorAll(".theme-dot").forEach(dot => {
@@ -242,7 +250,6 @@
 
       // Table
       if (line.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]+\s*$/.test(lines[i + 1])) {
-        const headers = line.split("|").map(c => c.trim()).filter((_, idx, arr) => !(idx === 0 && !line.trim().startsWith("|") === false) && true);
         const cleanRow = r => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
         const ths = cleanRow(line).map(c => `<th>${formatInline(c)}</th>`).join("");
         i += 2;
@@ -617,7 +624,230 @@
     if (quizMissed.length > 0) startQuizSession([...quizMissed]);
   };
 
-  // === INTERACTIVE MIND-MAP VIEWER (NotebookLM Style) ===
+  // === Mind-Map Note Link Helpers ([[file.md#Heading]], [[file.md:10-25]], [note](file.md)) ===
+  function extractNodeLink(rawLabel) {
+    let text = String(rawLabel || "");
+    let link = null;
+
+    const wiki = text.match(/\[\[([^\]]+)\]\]/);
+    if (wiki) {
+      link = wiki[1].trim();
+      text = text.replace(wiki[0], "").trim();
+    } else {
+      const mdLink = text.match(/\[[^\]]*\]\(([^)#:\s]+\.(?:md|markdown|html|htm|txt)(?:[#|:][^)]*)?)\)/i);
+      if (mdLink) {
+        link = mdLink[1].trim();
+        text = text.replace(mdLink[0], "").trim();
+      }
+    }
+    return { label: text.replace(/[*_`]/g, "").trim() || rawLabel, link };
+  }
+
+  function parseLinkTarget(linkStr) {
+    const raw = String(linkStr || "").trim();
+    if (!raw) return null;
+    if (raw.includes("#")) {
+      const [file, section] = raw.split("#", 2);
+      return { file: file.trim(), section: (section || "").trim(), startLine: null, endLine: null, raw };
+    }
+    const lineMatch = raw.match(/^(.+?):(\d+)(?:-(\d+))?$/);
+    if (lineMatch) {
+      return {
+        file: lineMatch[1].trim(),
+        section: "",
+        startLine: parseInt(lineMatch[2], 10),
+        endLine: lineMatch[3] ? parseInt(lineMatch[3], 10) : parseInt(lineMatch[2], 10),
+        raw,
+      };
+    }
+    return { file: raw, section: "", startLine: null, endLine: null, raw };
+  }
+
+  function resolveLinkedExcerpt(linkStr) {
+    const target = parseLinkTarget(linkStr);
+    if (!target) return { ok: false, error: "Invalid link." };
+    const full = readWorkspaceFile(target.file);
+    if (!full) return { ok: false, target, error: `File not found: ${target.file}` };
+
+    const lines = full.replace(/\r\n/g, "\n").split("\n");
+    if (target.startLine != null) {
+      const s = Math.max(1, target.startLine);
+      const e = Math.min(lines.length, Math.max(s, target.endLine || s));
+      return { ok: true, target, markdown: lines.slice(s - 1, e).join("\n"), rangeLabel: `Lines ${s}–${e}` };
+    }
+    if (target.section) {
+      const needle = target.section.toLowerCase();
+      let startIdx = -1;
+      let headingLevel = 0;
+      for (let i = 0; i < lines.length; i++) {
+        const m = lines[i].match(/^(#{1,4})\s+(.+)/);
+        if (m && m[2].replace(/[*_`]/g, "").trim().toLowerCase().includes(needle)) {
+          startIdx = i;
+          headingLevel = m[1].length;
+          break;
+        }
+      }
+      if (startIdx < 0) return { ok: false, target, error: `Section "#${target.section}" not found in ${target.file}` };
+      let endIdx = lines.length;
+      for (let i = startIdx + 1; i < lines.length; i++) {
+        const m = lines[i].match(/^(#{1,4})\s+/);
+        if (m && m[1].length <= headingLevel) {
+          endIdx = i;
+          break;
+        }
+      }
+      return { ok: true, target, markdown: lines.slice(startIdx, endIdx).join("\n"), rangeLabel: `Section: #${target.section}` };
+    }
+    return { ok: true, target, markdown: lines.slice(0, 80).join("\n"), rangeLabel: "Full Note Preview" };
+  }
+
+  function extractHeadings(content) {
+    const out = [];
+    for (const line of String(content || "").replace(/\r\n/g, "\n").split("\n")) {
+      const m = line.match(/^#{1,4}\s+(.+)/);
+      if (m) out.push(m[1].replace(/[*_`]/g, "").trim());
+    }
+    return out;
+  }
+
+  function persistNodeLink(nodeData, newLinkRef) {
+    if (!bridge || !activePath) return false;
+    const rawContent = readWorkspaceFile(activePath);
+    if (!rawContent) return false;
+    const lines = rawContent.replace(/\r\n/g, "\n").split("\n");
+    const targetIdx = lines.findIndex(line => {
+      if (nodeData.sourceLine != null && lines[nodeData.sourceLine] === line) return true;
+      return line.toLowerCase().includes(nodeData.label.toLowerCase());
+    });
+    if (targetIdx < 0) return false;
+    const cleaned = lines[targetIdx].replace(/\s*\[\[[^\]]+\]\]/g, "");
+    lines[targetIdx] = newLinkRef ? `${cleaned} [[${newLinkRef}]]` : cleaned;
+    const updated = lines.join("\n");
+    try {
+      const res = JSON.parse(bridge.saveFile(activePath, updated));
+      if (res.ok) {
+        activeContent = updated;
+        nodeData.link = newLinkRef || null;
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+
+  let activeDrawerNode = null;
+
+  function openNodeDrawer(nodeObj) {
+    activeDrawerNode = nodeObj;
+    const drawer = document.getElementById("nodeDetailDrawer");
+    const badge = document.getElementById("drawerLinkBadge");
+    const preview = document.getElementById("drawerNotePreview");
+    const note = document.getElementById("drawerNote");
+    const openBtn = document.getElementById("drawerOpenFileBtn");
+    const unlinkBtn = document.getElementById("drawerUnlinkBtn");
+    const picker = document.getElementById("linkPicker");
+
+    picker.classList.add("hidden");
+    document.getElementById("drawerTitle").textContent = nodeObj.data.label;
+    document.getElementById("drawerPath").textContent = nodeObj.fullPath;
+
+    if (nodeObj.data.link) {
+      const resolved = resolveLinkedExcerpt(nodeObj.data.link);
+      badge.textContent = `📎 ${nodeObj.data.link}`;
+      badge.classList.remove("hidden");
+      openBtn.classList.remove("hidden");
+      unlinkBtn.classList.remove("hidden");
+      if (resolved.ok) {
+        preview.innerHTML = renderMarkdown(resolved.markdown);
+        preview.classList.remove("hidden");
+        note.textContent = resolved.rangeLabel;
+        openBtn.onclick = () => {
+          drawer.classList.add("hidden");
+          window.openStudyFile(resolved.target.file);
+        };
+      } else {
+        preview.classList.add("hidden");
+        note.textContent = resolved.error;
+        openBtn.classList.add("hidden");
+      }
+    } else {
+      badge.classList.add("hidden");
+      preview.classList.add("hidden");
+      openBtn.classList.add("hidden");
+      unlinkBtn.classList.add("hidden");
+      note.textContent = "No linked note yet. Link any .md file, section, or line range to this item.";
+    }
+
+    drawer.classList.remove("hidden");
+  }
+
+  function populateLinkPicker() {
+    const fileSel = document.getElementById("linkFileSelect");
+    const secSel = document.getElementById("linkSectionSelect");
+    fileSel.innerHTML = "";
+    const noteFiles = files.filter(f => ["md", "markdown", "txt", "html", "htm"].includes(f.ext));
+    noteFiles.forEach(f => {
+      const opt = document.createElement("option");
+      opt.value = f.path;
+      opt.textContent = f.name;
+      fileSel.appendChild(opt);
+    });
+
+    function fillSections() {
+      secSel.innerHTML = `<option value="">Whole file</option>`;
+      const headings = extractHeadings(readWorkspaceFile(fileSel.value));
+      headings.forEach(h => {
+        const opt = document.createElement("option");
+        opt.value = h;
+        opt.textContent = `# ${h}`;
+        secSel.appendChild(opt);
+      });
+    }
+    fileSel.onchange = fillSections;
+
+    const existing = activeDrawerNode?.data?.link ? parseLinkTarget(activeDrawerNode.data.link) : null;
+    if (existing && noteFiles.some(f => f.path === existing.file)) {
+      fileSel.value = existing.file;
+    }
+    fillSections();
+    if (existing?.section) secSel.value = existing.section;
+    document.getElementById("linkStartLine").value = existing?.startLine || "";
+    document.getElementById("linkEndLine").value = existing?.endLine || "";
+  }
+
+  document.getElementById("drawerLinkBtn").onclick = () => {
+    populateLinkPicker();
+    document.getElementById("linkPicker").classList.remove("hidden");
+  };
+  document.getElementById("cancelLinkBtn").onclick = () => {
+    document.getElementById("linkPicker").classList.add("hidden");
+  };
+  document.getElementById("saveLinkBtn").onclick = () => {
+    if (!activeDrawerNode) return;
+    const file = document.getElementById("linkFileSelect").value;
+    const section = document.getElementById("linkSectionSelect").value.trim();
+    const sLine = document.getElementById("linkStartLine").value.trim();
+    const eLine = document.getElementById("linkEndLine").value.trim();
+    if (!file) return;
+    let ref = file;
+    if (sLine) {
+      ref = eLine ? `${file}:${sLine}-${eLine}` : `${file}:${sLine}`;
+    } else if (section) {
+      ref = `${file}#${section}`;
+    }
+    if (persistNodeLink(activeDrawerNode.data, ref)) {
+      drawMindMap(false);
+      openNodeDrawer(activeDrawerNode);
+    }
+  };
+  document.getElementById("drawerUnlinkBtn").onclick = () => {
+    if (!activeDrawerNode) return;
+    if (persistNodeLink(activeDrawerNode.data, null)) {
+      drawMindMap(false);
+      openNodeDrawer(activeDrawerNode);
+    }
+  };
+
+  // === INTERACTIVE MIND-MAP VIEWER (Condensed, Expand-on-Click, Pinch/Zoom/Pan) ===
   function parseMindMapTree(content, fallbackTitle) {
     const trimmed = String(content || "").trim();
     if (trimmed.startsWith("{")) {
@@ -628,21 +858,35 @@
     }
 
     const lines = trimmed.replace(/\r\n/g, "\n").split("\n");
-    const root = { label: fallbackTitle.replace(/\.[^.]+$/, ""), children: [], expanded: true, colorIdx: 0, path: "" };
+    const root = { label: fallbackTitle.replace(/\.[^.]+$/, ""), link: null, children: [], expanded: true, colorIdx: 0, path: "", sourceLine: null };
     const stack = [{ depth: 0, node: root }];
 
-    for (const raw of lines) {
+    for (let idx = 0; idx < lines.length; idx++) {
+      const raw = lines[idx];
       if (!raw.trim() || raw.trim().startsWith("```")) continue;
 
       const h = raw.match(/^(#{1,4})\s+(.+)/);
       if (h) {
         const depth = h[1].length;
-        const label = h[2].replace(/[*_`]/g, "").trim();
+        const parsed = extractNodeLink(h[2]);
         if (depth === 1 && root.children.length === 0) {
-          root.label = label;
+          root.label = parsed.label;
+          root.link = parsed.link;
+          root.sourceLine = idx;
           continue;
         }
-        const node = { label, children: [], expanded: depth <= 2, colorIdx: root.children.length, path: label };
+        const node = { label: parsed.label, link: parsed.link, children: [], expanded: false, colorIdx: root.children.length, path: parsed.label, sourceLine: idx };
+        while (stack.length > 1 && stack[stack.length - 1].depth >= depth) stack.pop();
+        stack[stack.length - 1].node.children.push(node);
+        stack.push({ depth, node });
+        continue;
+      }
+
+      const q = raw.match(/^(Q\d+[.:)]\s*.+)/i);
+      if (q) {
+        const depth = 2;
+        const parsed = extractNodeLink(q[1]);
+        const node = { label: parsed.label, link: parsed.link, children: [], expanded: false, colorIdx: root.children.length, path: parsed.label, sourceLine: idx };
         while (stack.length > 1 && stack[stack.length - 1].depth >= depth) stack.pop();
         stack[stack.length - 1].node.children.push(node);
         stack.push({ depth, node });
@@ -653,8 +897,8 @@
       if (b) {
         const indentLevel = Math.floor(b[1].length / 2);
         const depth = 4 + indentLevel;
-        const label = b[2].replace(/[*_`]/g, "").trim();
-        const node = { label, children: [], expanded: indentLevel < 1, colorIdx: stack[1] ? stack[1].node.colorIdx : 0, path: label };
+        const parsed = extractNodeLink(b[2]);
+        const node = { label: parsed.label, link: parsed.link, children: [], expanded: false, colorIdx: stack[1] ? stack[1].node.colorIdx : 0, path: parsed.label, sourceLine: idx };
         while (stack.length > 1 && stack[stack.length - 1].depth >= depth) stack.pop();
         stack[stack.length - 1].node.children.push(node);
         stack.push({ depth, node });
@@ -666,8 +910,10 @@
   function normalizeTree(obj, colorIdx, expanded) {
     return {
       label: String(obj.label || obj.title || obj.name || "Topic"),
+      link: obj.link || obj.note || null,
       expanded,
       colorIdx,
+      sourceLine: null,
       children: Array.isArray(obj.children)
         ? obj.children.map((c, i) => normalizeTree(c, colorIdx || i, false))
         : [],
@@ -678,44 +924,41 @@
     if (!activePath) return;
     document.getElementById("mindmapTitle").textContent = activePath;
     mmRoot = parseMindMapTree(activeContent, activePath);
-    mmScale = 0.88;
-    mmPanX = 28;
-    mmPanY = 28;
-    drawMindMap();
+    drawMindMap(true);
   }
 
-  function layoutTree(node, depth = 0, parentPath = "", colorIdx = 0) {
-    const xStep = 230;
-    const yStep = 56;
+  function buildVisibleTree(node, depth = 0, parentPath = "", colorIdx = 0) {
     const nodeObj = {
       data: node,
       depth,
-      x: depth * xStep,
+      x: 0,
       y: 0,
+      w: 140,
+      h: 32,
       color: branchPalette[colorIdx % branchPalette.length],
       fullPath: parentPath ? `${parentPath} › ${node.label}` : node.label,
       children: [],
     };
 
     if (!node.expanded || !node.children.length) {
-      nodeObj.subtreeH = yStep;
+      nodeObj.subtreeH = 48;
       return nodeObj;
     }
 
     let totalH = 0;
     node.children.forEach((child, idx) => {
       const cIdx = depth === 0 ? idx : colorIdx;
-      const laid = layoutTree(child, depth + 1, nodeObj.fullPath, cIdx);
-      nodeObj.children.push(laid);
-      totalH += laid.subtreeH;
+      const childObj = buildVisibleTree(child, depth + 1, nodeObj.fullPath, cIdx);
+      nodeObj.children.push(childObj);
+      totalH += childObj.subtreeH;
     });
-    nodeObj.subtreeH = Math.max(yStep, totalH);
+    nodeObj.subtreeH = Math.max(48, totalH);
     return nodeObj;
   }
 
   function assignY(nodeObj, startY) {
     if (!nodeObj.children.length) {
-      nodeObj.y = startY + nodeObj.subtreeH / 2;
+      nodeObj.y = startY + nodeObj.subtreeH / 2 - nodeObj.h / 2;
       return;
     }
     let cursor = startY;
@@ -723,21 +966,27 @@
       assignY(c, cursor);
       cursor += c.subtreeH;
     });
-    const first = nodeObj.children[0].y;
-    const last = nodeObj.children[nodeObj.children.length - 1].y;
-    nodeObj.y = (first + last) / 2;
+    const firstCenter = nodeObj.children[0].y + nodeObj.children[0].h / 2;
+    const lastCenter = nodeObj.children[nodeObj.children.length - 1].y + nodeObj.children[nodeObj.children.length - 1].h / 2;
+    nodeObj.y = (firstCenter + lastCenter) / 2 - nodeObj.h / 2;
   }
 
-  function drawMindMap() {
+  function assignXByMeasuredWidth(nodeObj, startX, gapX) {
+    nodeObj.x = startX;
+    const nextX = startX + nodeObj.w + gapX;
+    nodeObj.children.forEach(c => assignXByMeasuredWidth(c, nextX, gapX));
+  }
+
+  let lastMmBounds = { width: 400, height: 300 };
+
+  function drawMindMap(autoFit = false) {
     const nodesEl = document.getElementById("mindmapNodes");
     const edgesEl = document.getElementById("mindmapEdges");
     if (!mmRoot) return;
     nodesEl.innerHTML = "";
     edgesEl.innerHTML = "";
 
-    const laid = layoutTree(mmRoot, 0, "", 0);
-    assignY(laid, 0);
-
+    const laid = buildVisibleTree(mmRoot, 0, "", 0);
     const flatNodes = [];
     const flatEdges = [];
     function collect(n) {
@@ -749,53 +998,150 @@
     }
     collect(laid);
 
-    const maxX = Math.max(...flatNodes.map(n => n.x)) + 280;
-    const maxY = Math.max(...flatNodes.map(n => n.y)) + 120;
+    // Phase 1: create DOM pills first so we can measure their REAL pixel widths/heights
+    flatNodes.forEach(n => {
+      const el = document.createElement("div");
+      el.className = "mm-node" + (n.depth === 0 ? " root" : "");
+      el.style.left = "0px";
+      el.style.top = "0px";
+      el.style.maxWidth = n.depth === 0 ? "190px" : "210px";
+      if (n.depth > 0) el.style.borderColor = n.color;
+
+      const labelSpan = document.createElement("span");
+      const maxLen = n.depth === 0 ? 28 : 26;
+      labelSpan.textContent = n.data.label.length > maxLen ? n.data.label.slice(0, maxLen - 1) + "…" : n.data.label;
+      el.appendChild(labelSpan);
+
+      if (n.data.link) {
+        const linkBadge = document.createElement("span");
+        linkBadge.className = "mm-link-badge";
+        linkBadge.textContent = "📎";
+        linkBadge.title = `Open linked note: ${n.data.link}`;
+        linkBadge.onclick = ev => {
+          ev.stopPropagation();
+          openNodeDrawer(n);
+        };
+        el.appendChild(linkBadge);
+      }
+
+      if (n.data.children.length > 0) {
+        const badge = document.createElement("span");
+        badge.className = "mm-toggle";
+        badge.textContent = n.data.expanded ? "−" : `+${n.data.children.length}`;
+        el.appendChild(badge);
+      }
+
+      let pressTimer = null;
+      let longPressed = false;
+      let downX = 0;
+      let downY = 0;
+
+      function cancelPress() {
+        if (pressTimer) {
+          clearTimeout(pressTimer);
+          pressTimer = null;
+        }
+        el.classList.remove("pressing");
+      }
+
+      el.addEventListener("pointerdown", ev => {
+        if (ev.button && ev.button !== 0) return;
+        longPressed = false;
+        downX = ev.clientX;
+        downY = ev.clientY;
+        el.classList.add("pressing");
+        pressTimer = setTimeout(() => {
+          pressTimer = null;
+          longPressed = true;
+          el.classList.remove("pressing");
+          if (navigator.vibrate) navigator.vibrate(25);
+          openNodeDrawer(n);
+        }, 420);
+      });
+
+      el.addEventListener("pointermove", ev => {
+        if (pressTimer && Math.hypot(ev.clientX - downX, ev.clientY - downY) > 10) {
+          cancelPress();
+        }
+      });
+
+      el.addEventListener("pointerup", cancelPress);
+      el.addEventListener("pointercancel", cancelPress);
+      el.addEventListener("pointerleave", cancelPress);
+
+      // Right-click / native long-press fallback
+      el.addEventListener("contextmenu", ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cancelPress();
+        longPressed = true;
+        openNodeDrawer(n);
+      });
+
+      el.onclick = ev => {
+        ev.stopPropagation();
+        if (longPressed) {
+          longPressed = false;
+          return;
+        }
+        if (n.data.children.length > 0) {
+          n.data.expanded = !n.data.expanded;
+          drawMindMap(false);
+        } else {
+          openNodeDrawer(n);
+        }
+      };
+
+      nodesEl.appendChild(el);
+      n.el = el;
+    });
+
+    // Phase 2: measure real pill sizes, assign non-overlapping X & Y coordinates
+    flatNodes.forEach(n => {
+      n.w = Math.ceil(n.el.offsetWidth || 120);
+      n.h = Math.ceil(n.el.offsetHeight || 32);
+    });
+    assignXByMeasuredWidth(laid, 0, 54);
+    assignY(laid, 0);
+
+    flatNodes.forEach(n => {
+      n.el.style.left = `${n.x}px`;
+      n.el.style.top = `${n.y}px`;
+    });
+
+    // Phase 3: draw crisp Bezier curves from exact right-center edge to left-center edge
+    const maxX = Math.max(...flatNodes.map(n => n.x + n.w)) + 24;
+    const maxY = Math.max(...flatNodes.map(n => n.y + n.h)) + 24;
+    lastMmBounds = { width: maxX, height: maxY };
     edgesEl.setAttribute("width", maxX);
     edgesEl.setAttribute("height", maxY);
 
     edgesEl.innerHTML = flatEdges.map(e => {
-      const x1 = e.from.x + (e.from.depth === 0 ? 150 : 120);
-      const y1 = e.from.y + 18;
+      const x1 = e.from.x + e.from.w;
+      const y1 = e.from.y + e.from.h / 2;
       const x2 = e.to.x;
-      const y2 = e.to.y + 18;
-      const mx = (x1 + x2) / 2;
-      return `<path d="M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}" fill="none" stroke="${e.to.color}" stroke-width="2.2" opacity="0.72" />`;
+      const y2 = e.to.y + e.to.h / 2;
+      const ctrl = Math.max(24, (x2 - x1) * 0.52);
+      return `<path d="M ${x1} ${y1} C ${x1 + ctrl} ${y1}, ${x2 - ctrl} ${y2}, ${x2} ${y2}" fill="none" stroke="${e.to.color}" stroke-width="1.9" stroke-linecap="round" opacity="0.72" />`;
     }).join("");
 
-    flatNodes.forEach(n => {
-      const el = document.createElement("div");
-      el.className = "mm-node" + (n.depth === 0 ? " root" : "");
-      el.style.left = `${n.x}px`;
-      el.style.top = `${n.y}px`;
-      if (n.depth > 0) el.style.borderColor = n.color;
-      const label = n.data.label.length > 26 ? n.data.label.slice(0, 25) + "…" : n.data.label;
-      el.innerHTML = `<span>${escapeHtml(label)}</span>`;
+    if (autoFit) {
+      fitMindMapToViewport();
+    } else {
+      applyMmTransform();
+    }
+  }
 
-      if (n.data.children.length > 0) {
-        const toggle = document.createElement("span");
-        toggle.className = "mm-toggle";
-        toggle.textContent = n.data.expanded ? "−" : "+";
-        toggle.onclick = ev => {
-          ev.stopPropagation();
-          n.data.expanded = !n.data.expanded;
-          drawMindMap();
-        };
-        el.appendChild(toggle);
-      }
-
-      el.onclick = () => {
-        document.getElementById("drawerTitle").textContent = n.data.label;
-        document.getElementById("drawerPath").textContent = n.fullPath;
-        document.getElementById("drawerNote").textContent =
-          n.data.children.length > 0
-            ? `${n.data.children.length} subtopic(s). Tap the + / − button on the node to expand or collapse.`
-            : "Leaf study concept in your notes.";
-        document.getElementById("nodeDetailDrawer").classList.remove("hidden");
-      };
-      nodesEl.appendChild(el);
-    });
-
+  function fitMindMapToViewport() {
+    const vp = document.getElementById("mindmapViewport");
+    const vw = vp.clientWidth || 360;
+    const vh = vp.clientHeight || 480;
+    const pad = 28;
+    const sx = (vw - pad * 2) / Math.max(1, lastMmBounds.width);
+    const sy = (vh - pad * 2) / Math.max(1, lastMmBounds.height);
+    mmScale = Math.max(0.35, Math.min(1.05, Math.min(sx, sy)));
+    mmPanX = Math.max(12, (vw - lastMmBounds.width * mmScale) / 2);
+    mmPanY = Math.max(18, (vh - lastMmBounds.height * mmScale) / 2);
     applyMmTransform();
   }
 
@@ -809,26 +1155,116 @@
     node.children.forEach(c => setExpandedRecursive(c, val));
   }
 
-  document.getElementById("mmZoomIn").onclick = () => { mmScale = Math.min(2, mmScale + 0.15); applyMmTransform(); };
-  document.getElementById("mmZoomOut").onclick = () => { mmScale = Math.max(0.35, mmScale - 0.15); applyMmTransform(); };
-  document.getElementById("mmZoomReset").onclick = () => { mmScale = 0.88; mmPanX = 28; mmPanY = 28; applyMmTransform(); };
-  document.getElementById("mmExpandAll").onclick = () => { if (mmRoot) { setExpandedRecursive(mmRoot, true); drawMindMap(); } };
-  document.getElementById("drawerClose").onclick = () => document.getElementById("nodeDetailDrawer").classList.add("hidden");
+  function zoomAt(factor, centerX, centerY) {
+    const nextScale = Math.max(0.28, Math.min(2.6, mmScale * factor));
+    const ratio = nextScale / mmScale;
+    mmPanX = centerX - (centerX - mmPanX) * ratio;
+    mmPanY = centerY - (centerY - mmPanY) * ratio;
+    mmScale = nextScale;
+    applyMmTransform();
+  }
 
   const viewport = document.getElementById("mindmapViewport");
+
+  document.getElementById("mmZoomIn").onclick = () => {
+    zoomAt(1.25, viewport.clientWidth / 2, viewport.clientHeight / 2);
+  };
+  document.getElementById("mmZoomOut").onclick = () => {
+    zoomAt(0.8, viewport.clientWidth / 2, viewport.clientHeight / 2);
+  };
+  document.getElementById("mmZoomReset").onclick = () => fitMindMapToViewport();
+  document.getElementById("mmExpandAll").onclick = () => {
+    if (!mmRoot) return;
+    const anyCollapsed = mmRoot.children.some(c => !c.expanded);
+    if (anyCollapsed) {
+      setExpandedRecursive(mmRoot, true);
+      document.getElementById("mmExpandAll").textContent = "Collapse";
+    } else {
+      setExpandedRecursive(mmRoot, false);
+      mmRoot.expanded = true;
+      document.getElementById("mmExpandAll").textContent = "Expand";
+    }
+    drawMindMap(true);
+  };
+  document.getElementById("drawerClose").onclick = () => document.getElementById("nodeDetailDrawer").classList.add("hidden");
+
+  // Multi-touch pinch-to-zoom + 1-finger pan/slide + mouse wheel zoom
+  const activePointers = new Map();
+  let lastPinchDist = null;
+  let lastPinchMid = null;
+
   viewport.addEventListener("pointerdown", e => {
     if (e.target.closest(".mm-node")) return;
-    isPanning = true;
-    panStartX = e.clientX - mmPanX;
-    panStartY = e.clientY - mmPanY;
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (activePointers.size === 1) {
+      isPanning = true;
+      panStartX = e.clientX - mmPanX;
+      panStartY = e.clientY - mmPanY;
+      lastPinchDist = null;
+    } else if (activePointers.size === 2) {
+      isPanning = false;
+      const pts = Array.from(activePointers.values());
+      lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      lastPinchMid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+    }
   });
+
   viewport.addEventListener("pointermove", e => {
-    if (!isPanning) return;
-    mmPanX = e.clientX - panStartX;
-    mmPanY = e.clientY - panStartY;
-    applyMmTransform();
+    if (!activePointers.has(e.pointerId)) return;
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointers.size === 2) {
+      const pts = Array.from(activePointers.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const rect = viewport.getBoundingClientRect();
+      const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
+      const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
+      if (lastPinchDist && dist > 10) {
+        zoomAt(dist / lastPinchDist, midX, midY);
+      }
+      if (lastPinchMid) {
+        mmPanX += ((pts[0].x + pts[1].x) / 2) - lastPinchMid.x;
+        mmPanY += ((pts[0].y + pts[1].y) / 2) - lastPinchMid.y;
+        applyMmTransform();
+      }
+      lastPinchDist = dist;
+      lastPinchMid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+    } else if (activePointers.size === 1 && isPanning) {
+      mmPanX = e.clientX - panStartX;
+      mmPanY = e.clientY - panStartY;
+      applyMmTransform();
+    }
   });
-  window.addEventListener("pointerup", () => { isPanning = false; });
+
+  function clearPointer(e) {
+    activePointers.delete(e.pointerId);
+    if (activePointers.size < 2) {
+      lastPinchDist = null;
+      lastPinchMid = null;
+    }
+    if (activePointers.size === 0) isPanning = false;
+  }
+  viewport.addEventListener("pointerup", clearPointer);
+  viewport.addEventListener("pointercancel", clearPointer);
+  viewport.addEventListener("pointerleave", clearPointer);
+
+  viewport.addEventListener("wheel", e => {
+    e.preventDefault();
+    const rect = viewport.getBoundingClientRect();
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
+    zoomAt(factor, e.clientX - rect.left, e.clientY - rect.top);
+  }, { passive: false });
+
+  window.openStudyFile = (path) => {
+    if (!path) return;
+    files = listWorkspaceFiles();
+    if (files.some(f => f.path === path)) {
+      currentMode = "reader";
+      document.querySelectorAll(".mode-tab").forEach(t => t.classList.toggle("active", t.dataset.mode === "reader"));
+      document.querySelectorAll(".mode-panel").forEach(p => p.classList.toggle("active", p.id === "mode-reader"));
+      selectFile(path);
+    }
+  };
 
   // Initial boot
   refreshFiles();

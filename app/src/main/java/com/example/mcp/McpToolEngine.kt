@@ -155,6 +155,20 @@ class McpToolEngine(
                     required = listOf("command"),
                 ),
             )
+            .put(
+                toolDef(
+                    name = "link_mindmap_node",
+                    description = "Link a node inside a Markdown mind-map file to another .md file, a #heading section, or a start_line-end_line range (persisted as [[target.md...]]).",
+                    properties = JSONObject()
+                        .put("mindmap_file", propString("Relative path to the mind-map .md file."))
+                        .put("node_text", propString("Text snippet identifying the mind-map heading or bullet line."))
+                        .put("target_file", propString("Relative path of the .md/.html note file to link."))
+                        .put("section", propString("Optional heading text inside target_file (e.g. 'Key Concepts')."))
+                        .put("start_line", propInt("Optional 1-indexed start line in target_file."))
+                        .put("end_line", propInt("Optional 1-indexed end line in target_file.")),
+                    required = listOf("mindmap_file", "node_text", "target_file"),
+                ),
+            )
 
         return jsonRpcResult(id, JSONObject().put("tools", tools))
     }
@@ -230,6 +244,36 @@ class McpToolEngine(
                         throw SecurityException("Shell command execution is currently disabled in StudyMCP settings.")
                     }
                     executeSandboxedCommand(args.getString("command"))
+                }
+
+                "link_mindmap_node" -> {
+                    val mmFile = args.getString("mindmap_file")
+                    val nodeText = args.getString("node_text").trim()
+                    val targetFile = args.getString("target_file").trim()
+                    val section = args.optString("section", "").trim()
+                    val startLine = if (args.has("start_line") && !args.isNull("start_line")) args.getInt("start_line") else null
+                    val endLine = if (args.has("end_line") && !args.isNull("end_line")) args.getInt("end_line") else null
+
+                    require(nodeText.isNotEmpty()) { "node_text must not be empty." }
+                    // Verify both files stay inside workspace
+                    workspace.resolveSafe(mmFile)
+                    workspace.resolveSafe(targetFile)
+
+                    val ref = when {
+                        section.isNotEmpty() -> "$targetFile#$section"
+                        startLine != null && endLine != null -> "$targetFile:$startLine-$endLine"
+                        startLine != null -> "$targetFile:$startLine"
+                        else -> targetFile
+                    }
+                    val wikiLink = "[[$ref]]"
+                    val lines = workspace.readFileRaw(mmFile).replace("\r\n", "\n").split("\n").toMutableList()
+                    val idx = lines.indexOfFirst { it.contains(nodeText, ignoreCase = true) }
+                    require(idx >= 0) { "Could not find mind-map node matching \"$nodeText\" in $mmFile." }
+
+                    val cleaned = lines[idx].replace(Regex("""\s*\[\[[^\]]+\]\]"""), "")
+                    lines[idx] = "$cleaned $wikiLink"
+                    workspace.writeFile(mmFile, lines.joinToString("\n"))
+                    "Linked node on line ${idx + 1} of $mmFile to $wikiLink"
                 }
 
                 else -> throw IllegalArgumentException("Unknown tool: $toolName")

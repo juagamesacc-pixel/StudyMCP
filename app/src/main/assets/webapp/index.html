@@ -10,9 +10,10 @@
   <div class="app-shell">
     <!-- Top Mode Bar -->
     <header class="topbar">
+      <button id="backBtn" class="icon-btn" title="Back" aria-label="Back to app">←</button>
       <div class="brand">
         <span class="brand-dot"></span>
-        <span>Study Hub</span>
+        <span>Study</span>
       </div>
       <div class="mode-tabs" role="tablist">
         <button class="mode-tab active" data-mode="reader" role="tab">Reader</button>
@@ -94,12 +95,12 @@
     <!-- MIND MAP MODE -->
     <main id="mode-mindmap" class="mode-panel">
       <div class="mindmap-toolbar">
-        <span id="mindmapTitle" class="muted">Interactive Mind Map</span>
+        <span id="mindmapTitle" class="muted">Tap to expand • Hold for notes</span>
         <div class="mm-controls">
           <button id="mmZoomOut" class="mini-btn" aria-label="Zoom out">−</button>
           <button id="mmZoomReset" class="mini-btn" aria-label="Reset view">Fit</button>
           <button id="mmZoomIn" class="mini-btn" aria-label="Zoom in">+</button>
-          <button id="mmExpandAll" class="mini-btn">Expand All</button>
+          <button id="mmExpandAll" class="mini-btn">Expand</button>
         </div>
       </div>
       <div id="mindmapViewport" class="mindmap-viewport">
@@ -111,10 +112,41 @@
       <div id="nodeDetailDrawer" class="node-drawer hidden">
         <div class="drawer-header">
           <strong id="drawerTitle"></strong>
-          <button id="drawerClose" class="icon-btn">×</button>
+          <button id="drawerClose" class="icon-btn" aria-label="Close">×</button>
         </div>
         <div id="drawerPath" class="muted small"></div>
+        <div id="drawerLinkBadge" class="drawer-link-badge hidden"></div>
+        <div id="drawerNotePreview" class="drawer-note-preview hidden"></div>
         <p id="drawerNote" class="drawer-note"></p>
+
+        <div id="drawerActions" class="drawer-actions">
+          <button id="drawerOpenFileBtn" class="mini-btn accent-btn hidden">Open Full File</button>
+          <button id="drawerLinkBtn" class="mini-btn">📎 Link .md Note</button>
+          <button id="drawerUnlinkBtn" class="mini-btn danger-btn hidden">Unlink</button>
+        </div>
+
+        <div id="linkPicker" class="link-picker hidden">
+          <label class="picker-label">Note File
+            <select id="linkFileSelect" class="picker-input"></select>
+          </label>
+          <label class="picker-label">Section Heading (optional)
+            <select id="linkSectionSelect" class="picker-input">
+              <option value="">Whole file</option>
+            </select>
+          </label>
+          <div class="picker-row">
+            <label class="picker-label">Start Line
+              <input id="linkStartLine" type="number" min="1" placeholder="e.g. 10" class="picker-input" />
+            </label>
+            <label class="picker-label">End Line
+              <input id="linkEndLine" type="number" min="1" placeholder="e.g. 30" class="picker-input" />
+            </label>
+          </div>
+          <div class="drawer-actions">
+            <button id="cancelLinkBtn" class="mini-btn">Cancel</button>
+            <button id="saveLinkBtn" class="mini-btn accent-btn">Save Link</button>
+          </div>
+        </div>
       </div>
     </main>
   </div>

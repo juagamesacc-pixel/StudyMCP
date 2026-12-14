@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -68,6 +69,7 @@ fun FilesScreen(
     hasAllFilesAccess: Boolean,
     files: List<WorkspaceFile>,
     onRefresh: () -> Unit,
+    onOpenFile: (String) -> Unit,
     onCreateNote: (String, String) -> Boolean,
     onDeleteFile: (String) -> Unit,
 ) {
@@ -185,6 +187,15 @@ fun FilesScreen(
                         shape = RoundedCornerShape(14.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (!file.isDirectory) {
+                                    Modifier.clickable { onOpenFile(file.relativePath) }
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     ) {
                         Row(
                             modifier = Modifier

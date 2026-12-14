@@ -10,7 +10,13 @@ import org.json.JSONObject
  */
 class StudyJsBridge(
     private val workspace: WorkspaceManager,
+    private val onExit: (() -> Unit)? = null,
 ) {
+
+    @JavascriptInterface
+    fun exitStudyHub() {
+        onExit?.invoke()
+    }
 
     @JavascriptInterface
     fun getStorageInfo(): String {

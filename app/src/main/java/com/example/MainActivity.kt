@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -28,6 +29,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +40,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.MainViewModel
 import com.example.ui.screens.DashboardScreen
@@ -81,6 +86,32 @@ private fun StudyMcpApp(viewModel: MainViewModel) {
     val files by viewModel.files.collectAsStateWithLifecycle()
     val cloudflaredBundled by viewModel.cloudflaredBundled.collectAsStateWithLifecycle()
     var activeTab by remember { mutableStateOf(AppTab.DASHBOARD) }
+    var previousTab by remember { mutableStateOf(AppTab.DASHBOARD) }
+    var selectedStudyFile by remember { mutableStateOf<String?>(null) }
+
+    val isStudyFullscreen = activeTab == AppTab.STUDY
+
+    // Toggle immersive fullscreen when entering/leaving Study Hub
+    DisposableEffect(isStudyFullscreen) {
+        val window = (context as? Activity)?.window
+        if (window != null) {
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (isStudyFullscreen) {
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose {
+            val w = (context as? Activity)?.window
+            if (w != null) {
+                WindowCompat.getInsetsController(w, w.decorView)
+                    .show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -101,25 +132,30 @@ private fun StudyMcpApp(viewModel: MainViewModel) {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = if (isStudyFullscreen) WindowInsets(0, 0, 0, 0) else WindowInsets.safeDrawing,
         bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
-                windowInsets = WindowInsets.navigationBars,
-            ) {
-                AppTab.entries.forEach { tab ->
-                    NavigationBarItem(
-                        selected = activeTab == tab,
-                        onClick = {
-                            activeTab = tab
-                            if (tab == AppTab.FILES || tab == AppTab.STUDY) {
-                                viewModel.refreshWorkspace()
-                            }
-                        },
-                        icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = { Text(tab.label) },
-                        modifier = Modifier.testTag(tab.testTag),
-                    )
+            if (!isStudyFullscreen) {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    windowInsets = WindowInsets.navigationBars,
+                ) {
+                    AppTab.entries.forEach { tab ->
+                        NavigationBarItem(
+                            selected = activeTab == tab,
+                            onClick = {
+                                if (tab == AppTab.STUDY && activeTab != AppTab.STUDY) {
+                                    previousTab = activeTab
+                                }
+                                activeTab = tab
+                                if (tab == AppTab.FILES || tab == AppTab.STUDY) {
+                                    viewModel.refreshWorkspace()
+                                }
+                            },
+                            icon = { Icon(tab.icon, contentDescription = tab.label) },
+                            label = { Text(tab.label) },
+                            modifier = Modifier.testTag(tab.testTag),
+                        )
+                    }
                 }
             }
         },
@@ -146,12 +182,19 @@ private fun StudyMcpApp(viewModel: MainViewModel) {
                 )
                 AppTab.STUDY -> StudyHubScreen(
                     workspaceManager = viewModel.workspaceManager,
+                    initialFilePath = selectedStudyFile,
+                    onExit = { activeTab = previousTab },
                 )
                 AppTab.FILES -> FilesScreen(
                     workspacePath = state.workspacePath,
                     hasAllFilesAccess = state.hasAllFilesAccess,
                     files = files,
                     onRefresh = viewModel::refreshWorkspace,
+                    onOpenFile = { path ->
+                        previousTab = AppTab.FILES
+                        selectedStudyFile = path
+                        activeTab = AppTab.STUDY
+                    },
                     onCreateNote = viewModel::createNewNote,
                     onDeleteFile = viewModel::deleteFile,
                 )
