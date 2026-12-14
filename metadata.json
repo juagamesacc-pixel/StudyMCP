@@ -1,0 +1,6 @@
+{
+  "name": "StudyMCP",
+  "description": "Local MCP server with HTTP/2 trycloudflare tunneling, foreground service, and offline Study Hub with Markdown/Mermaid reader, MCQ quiz runner, and interactive mind maps.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="midnight">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>StudyMCP Hub</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Mode Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>Study Hub</span>
+      </div>
+      <div class="mode-tabs" role="tablist">
+        <button class="mode-tab active" data-mode="reader" role="tab">Reader</button>
+        <button class="mode-tab" data-mode="quiz" role="tab">MCQ Quiz</button>
+        <button class="mode-tab" data-mode="mindmap" role="tab">Mind Map</button>
+      </div>
+      <button id="refreshBtn" class="icon-btn" title="Refresh files" aria-label="Refresh files">↻</button>
+    </header>
+
+    <!-- File Selector Ribbon -->
+    <section id="fileRibbon" class="file-ribbon">
+      <div id="fileChips" class="chip-scroll"></div>
+    </section>
+
+    <!-- READER MODE -->
+    <main id="mode-reader" class="mode-panel active">
+      <div class="reader-toolbar">
+        <div class="theme-pills" id="themePills" title="Text color themes">
+          <button class="theme-dot active" data-theme="midnight" title="Midnight Ocean"></button>
+          <button class="theme-dot" data-theme="forest" title="Nordic Forest"></button>
+          <button class="theme-dot" data-theme="amber" title="Sunset Amber"></button>
+          <button class="theme-dot" data-theme="lavender" title="Lavender Dream"></button>
+          <button class="theme-dot" data-theme="rose" title="Rose Velvet"></button>
+          <button class="theme-dot" data-theme="paper" title="Solar Paper"></button>
+        </div>
+        <div class="font-controls">
+          <button id="fontDown" class="mini-btn" aria-label="Decrease font size">A−</button>
+          <button id="fontUp" class="mini-btn" aria-label="Increase font size">A+</button>
+        </div>
+      </div>
+      <div id="readerMeta" class="reader-meta"></div>
+      <article id="readerContent" class="markdown-body"></article>
+      <iframe id="htmlPreview" class="html-preview hidden" sandbox="allow-scripts"></iframe>
+    </main>
+
+    <!-- MCQ QUIZ MODE -->
+    <main id="mode-quiz" class="mode-panel">
+      <div id="quizSetup" class="quiz-card">
+        <h2>MCQ Test Studio</h2>
+        <p class="muted">Select one or more study files to extract multiple-choice questions.</p>
+        <div id="quizFileList" class="quiz-file-list"></div>
+        <div class="quiz-options-row">
+          <label class="toggle-pill">
+            <input type="checkbox" id="shuffleToggle" checked />
+            <span>Shuffle questions</span>
+          </label>
+          <span id="detectedCount" class="badge-count">0 files selected</span>
+        </div>
+        <button id="startQuizBtn" class="primary-btn">Start Quiz</button>
+      </div>
+
+      <div id="quizRunner" class="quiz-card hidden">
+        <div class="quiz-header">
+          <span id="quizProgressLabel" class="muted">Question 1 / 1</span>
+          <span id="quizScoreBadge" class="badge-score">Score: 0</span>
+        </div>
+        <div class="progress-track"><div id="quizProgressBar" class="progress-fill"></div></div>
+        <div id="quizSourceTag" class="source-tag"></div>
+        <h3 id="quizQuestionText" class="question-text"></h3>
+        <div id="quizOptions" class="options-stack"></div>
+        <div id="quizExplanation" class="explanation-box hidden"></div>
+        <div class="quiz-nav">
+          <button id="quitQuizBtn" class="secondary-btn">Exit</button>
+          <button id="nextQuestionBtn" class="primary-btn" disabled>Next Question →</button>
+        </div>
+      </div>
+
+      <div id="quizSummary" class="quiz-card hidden">
+        <div class="summary-ring" id="summaryRing">0%</div>
+        <h2 id="summaryHeadline">Great Work!</h2>
+        <p id="summaryDetail" class="muted"></p>
+        <div class="quiz-nav">
+          <button id="backToSetupBtn" class="secondary-btn">Choose Files</button>
+          <button id="retryMissedBtn" class="primary-btn">Retry Missed</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- MIND MAP MODE -->
+    <main id="mode-mindmap" class="mode-panel">
+      <div class="mindmap-toolbar">
+        <span id="mindmapTitle" class="muted">Interactive Mind Map</span>
+        <div class="mm-controls">
+          <button id="mmZoomOut" class="mini-btn" aria-label="Zoom out">−</button>
+          <button id="mmZoomReset" class="mini-btn" aria-label="Reset view">Fit</button>
+          <button id="mmZoomIn" class="mini-btn" aria-label="Zoom in">+</button>
+          <button id="mmExpandAll" class="mini-btn">Expand All</button>
+        </div>
+      </div>
+      <div id="mindmapViewport" class="mindmap-viewport">
+        <div id="mindmapStage" class="mindmap-stage">
+          <svg id="mindmapEdges" class="mindmap-edges"></svg>
+          <div id="mindmapNodes" class="mindmap-nodes"></div>
+        </div>
+      </div>
+      <div id="nodeDetailDrawer" class="node-drawer hidden">
+        <div class="drawer-header">
+          <strong id="drawerTitle"></strong>
+          <button id="drawerClose" class="icon-btn">×</button>
+        </div>
+        <div id="drawerPath" class="muted small"></div>
+        <p id="drawerNote" class="drawer-note"></p>
+      </div>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

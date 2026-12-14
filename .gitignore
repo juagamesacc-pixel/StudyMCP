@@ -1,0 +1,47 @@
+# Gradle & Kotlin caches
+*.iml
+.gradle/
+.kotlin/
+build/
+**/build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Android Studio / IntelliJ IDE
+.idea/caches/
+.idea/libraries/
+.idea/modules.xml
+.idea/workspace.xml
+.idea/navEditor.xml
+.idea/assetWizardSettings.xml
+.idea/*.name
+.idea/shelf/
+*.iws
+*.ipr
+*.swp
+
+# Local configuration & secrets
+local.properties
+.env
+*.jks
+*.keystore
+debug.keystore
+debug.keystore.base64
+google-services.json
+
+# Generated APKs / AABs / mapping files
+*.apk
+*.aab
+*.ap_
+*.dex
+output-metadata.json
+
+# Injected native binaries (downloaded during CI workflow)
+app/src/main/jniLibs/arm64-v8a/libcloudflared.so
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.android-preview/
+*.log
